@@ -1,123 +1,60 @@
+# Audio-guided video frame interpolation
 
-# Model Training and Evaluation
+**When two video frames are seconds apart, can audio-guided ASVFI predict the missing middle frame more accurately than video-only PerVFI?**
 
-## Overview
+![The first and last frames show an archer drawing and releasing a bow. Below them, ASVFI blurs the archer, PerVFI places the hand near the head, and the actual midpoint shows the hand farther forward.](results/archery.png)
 
-This project implements and provides tools for training and evaluating Audio-Separated Video Frame Interpolation (ASVFI) models, specifically PerVFI and ASVFI. These models are designed to generate intermediate video frames with guidance from audio features, aiming to produce smooth and realistic video transitions. This repository contains the necessary scripts for model training, running inference to generate frames, and evaluating model performance using various metrics.
+Look at the hand nearest the archer’s face. PerVFI preserves a sharp silhouette but places the hand too far back. In ASVFI’s frame, the arm is too blurred to locate precisely. The original recording shows the hand reaching forward. [Report, Figure 2](https://andyko208.github.io/me/documents/project_report-AGVFI.pdf#page=3)
 
-## Table of Contents
-- [File Structure](#file-structure)
-- [Prerequisites](#prerequisites)
-- [Training the Model](#training-the-model)
-- [Running Inference](#running-inference)
-- [Evaluating the Model](#evaluating-the-model)
+## Findings
 
-## File Structure
+**The experiment did not support our hypothesis that audio-guided ASVFI would outperform video-only PerVFI.** PerVFI led on all four reported metrics. Because the models also differed in architecture, we could not determine whether sound helped ASVFI.
 
-```
-.
-├── main.py            # Main script for training the neural network.
-├── inference.py       # Script for generating intermediate frames using a trained model.
-├── evaluate.py        # Script for evaluating the model's performance on various metrics.
-├── model.py           # Defines the core ASVFI model architecture, including sub-networks and attention mechanisms.
-├── UNet.py            # Contains the implementation of 3D U-Net structures used in the model.
-├── resnet_3D.py       # Implements 3D ResNet components, likely used as part of the video encoder.
-├── dataset.py         # Handles dataset loading and preprocessing (e.g., UCF dataset).
-├── utils.py           # Contains utility functions for tasks like video/audio processing (ffmpeg),
-│                      # data preparation (CSV creation, train/test splits), and file operations.
-│                      # Note: Some scripts here might be for one-time data setup.
-├── tools.py           # Provides helper tools, e.g., calculating model parameters.
-├── train.py           # Another script for training. (Note: This might be an alternative or older training
-│                      # script. `main.py` is the primary one mentioned for training).
-├── asvfi.yaml         # Conda environment file for setting up dependencies.
-├── LICENSE            # License file for the project.
-└── README.md          # Project documentation (this file).
-```
+We adapted ASVFI from videos of speakers to UCF-101 action clips. Given two frames seconds apart, the model uses the soundtrack to predict the frame halfway between them. We compared each prediction with the frame from the original recording.
 
-## Prerequisites
+[Project report](https://andyko208.github.io/me/documents/project_report-AGVFI.pdf) · [Model implementation](asvfi/model.py)
 
-- Python 3.8 or higher
-- **Key Python Packages:**
-  - PyTorch (torch)
-  - TorchVision (torchvision)
-  - TorchAudio (torchaudio)
-  - NumPy
-  - OpenCV (cv2)
-  - Matplotlib
-  - Pillow (PIL)
-  - Pandas
-- **Installation via Conda:**
-  All required Python packages can be installed using the provided `asvfi.yml` file:
-  ```bash
-  conda env create -f asvfi.yml
-  ```
+## Results on UCF-101
 
-## Training the Model
+The original study used 5,469 training clips and assigned 1,368 clips to the test split. Arrows show which direction is better.
 
-To train the ASVFI model, use the `main.py` script. This script allows for configuration of various training parameters, including optimizer settings and learning rates.
+| Model | PSNR ↑ (dB) | SSIM ↑ | FloLPIPS ↓ | FVD ↓ |
+| --- | ---: | ---: | ---: | ---: |
+| PerVFI · video only | 17.148 | 0.573 | 0.177 | 801.894 |
+| ASVFI · video + audio | 12.541 | 0.420 | 0.353 | 2,158.594 |
 
-### Example Training Command
+PerVFI led by **4.607 dB in PSNR and 0.153 in SSIM**, which measure agreement with the recorded frame. It also led on both video-quality measures, FloLPIPS and FVD.
+
+Within ASVFI, AdamW scored 0.372 dB higher in PSNR and 0.005 higher in SSIM than Adam. The table shows the AdamW run. [Report, Tables 1–2](https://andyko208.github.io/me/documents/project_report-AGVFI.pdf#page=6)
+
+## Limitations
+
+- **Training was brief.** Rapid overfitting led us to limit ASVFI training to one epoch. Memory limited the batch size to one clip.
+- **The test set influenced training.** The original code used test loss to adjust the learning rate, weakening the independence of the reported scores.
+- **Saved models were incomplete.** The original checkpoints omitted attention weights, so reloading them could change predictions.
+
+## How to investigate and narrow the gap
+
+1. **Isolate the effect of sound.** Train ASVFI twice with the same clips, seed and training budget. Use the soundtrack in one run and zero audio features in the other. Score both alongside PerVFI on the same held-out clips.
+2. **Address overfitting and memory limits.** Test a smaller video encoder and accumulate gradients across clips to increase the effective batch size. Change one setting at a time and select it using validation loss.
+3. **Measure motion directly.** On clips with a clearly audible action, annotate the hand or object at the midpoint. Compare position errors across models and count predictions too blurred to locate.
+
+## Run the revised ASVFI comparison
+
+**Results are pending.** The revised code saves attention weights and uses a separate validation split. The commands below train two ASVFI variants for 10 epochs and report PSNR and SSIM. The `video-only` run is ASVFI with zero audio features. PerVFI predictions must be supplied separately.
+
+Unpack [UCF-101](https://www.crcv.ucf.edu/data/UCF101.php) into `data/UCF-101/<category>/<clip_id>.avi`. Extraction requires FFmpeg and ffprobe. Training downloads VGGish weights and needs about 6 GB of checkpoint storage per model plus temporary space. Older checkpoints lack attention weights and require retraining.
+
 ```bash
-python main.py --optimizer adamw --lr 6e-4
+conda env create -f asvfi.yaml
+conda activate asvfi
+python scripts/prepare_data.py --root data --extract --seed 42
+for method in audio-guided video-only; do
+  python -m asvfi.train --manifest data/UCF-101_split.csv --method "$method" --epochs 10 --checkpoint "weights/$method.pth"
+  python -m asvfi.predict --manifest data/UCF-101_split.csv --checkpoint "weights/$method.pth" --output runs/benchmark
+done
+python -m asvfi.evaluate --manifest data/UCF-101_split.csv --predictions runs/benchmark --output runs/scores
+python scripts/make_figures.py --scores runs/scores/per_clip.csv --predictions runs/benchmark --output runs/scores
 ```
 
-### Training Arguments
-Below is a list of command-line arguments you can use to configure the training process:
-- `--start_epoch INT`: Specifies the epoch from which to start or resume training. Default: `0`.
-- `--lr FLOAT`: Sets the learning rate for the optimizer. Default: `6e-4`.
-- `--optimizer STR`: Defines the type of optimizer to use (e.g., 'adamw', 'adam'). Default: `'adamw'`.
-- `--loss STR`: Configures the loss function. Default: `'1*L1'`.
-- `--beta1 FLOAT`: Sets the beta1 parameter for Adam-based optimizers. Default: `0.9`.
-- `--beta2 FLOAT`: Sets the beta2 parameter for Adam-based optimizers. Default: `0.99`.
-- `--random_seed INT`: Provides a seed for random number generation, ensuring reproducibility. Default: `12345`.
-- **Note on Batch Size:** The `batch_size` is internally set to `1` within the data loaders.
-
-### Model Checkpoints and Outputs
-- **Training Checkpoints:** Periodically saved to the `weights/asvfi/` directory. Checkpoint filenames include the optimizer type and learning rate (e.g., `weights/asvfi/adamw_6e-4.pth`).
-- **Best Model:** The model checkpoint that achieves the best performance on the validation set is saved as `weights/asvfi/best_asvfi.pth`.
-- **Loss Curves:** Plots illustrating training and validation loss are saved in the `figs/` directory, named according to the optimizer and learning rate.
-
-## Running Inference
-
-After training, the `inference.py` script can be used to generate intermediate video frames using a saved model checkpoint.
-
-### Example Inference Command
-```bash
-python inference.py --optimizer adamw --lr 6e-4 --scale 2
-```
-
-### Inference Arguments
-- `--scale INT` or `-s INT`: Defines the number of intermediate frames to generate between each pair of input frames. For example, `--scale 2` generates one intermediate frame. Default: `2`.
-- `--optimizer STR`: Specifies the optimizer used for the trained model (e.g., 'adamw'). This helps in locating the correct model weights. Default: `'adam'`.
-- `--lr FLOAT`: Indicates the learning rate of the trained model. This is also used to identify the model weights. Default: `0.0002`.
-- `--epoch INT`: Specifies a particular epoch of the model to use for inference. Default: `0`. (Note: The current script primarily uses the optimizer and learning rate to construct the weight path; this argument might be for specific model versions or future enhancements.)
-
-### Specifying the Trained Model for Inference
-The inference script loads model weights from a path typically constructed as `weights/asvfi/<optimizer>_<lr>.pth` (e.g., `weights/asvfi/adamw_6e-4.pth`). Ensure that the `--optimizer` and `--lr` arguments correctly correspond to the desired trained model.
-
-### Inference Output
-- The script processes videos from the test set, as defined in `../data/UCF-101_split.csv`.
-- Generated intermediate frames are saved in a structured directory format: `../data/ASVFI/scale/<scale>_<optimizer>_<lr>/<category>/<video_name>/`.
-- These individual frames are then compiled into MP4 video files within their respective directories.
-
-## Evaluating the Model
-
-The `evaluate.py` script is used to assess the performance of a trained model on a test dataset, using various standard video quality metrics.
-
-### Example Evaluation Command
-```bash
-python evaluate.py --optimizer adamw --lr 6e-4 --scale 2
-```
-
-### Evaluation Arguments
-- `--scale INT` or `-s INT`: The scale factor used during inference, indicating the set of generated frames to be evaluated. Default: `2`.
-- `--optimizer STR`: Specifies the optimizer of the trained model being evaluated. Default: `'adam'`.
-- `--lr FLOAT`: The learning rate of the trained model under evaluation. Default: `0.0002`.
-- `--epoch INT`: Designates the specific epoch of the model to evaluate. Default: `0`. (Note: Similar to inference, this helps in identifying the model and corresponding data.)
-
-### Specifying Data for Evaluation
-The evaluation script expects the generated frames/videos to be located in `../data/ASVFI/scale/<scale>_<optimizer>_<lr>/`. Ensure these arguments correctly point to the dataset produced by `inference.py`. Ground truth data for comparison is sourced from `../data/GT/scale/2` and `../data/UCF-101_imgs`.
-
-### Evaluation Output
-- **Console Output:** Key evaluation metrics (FloLPIPs, FVD, VFIPS, PSNR, SSIM) are printed directly to the console.
-- **CSV Report:** A detailed report containing these metrics for each evaluated video is saved to `../ASVFI/evals/ASVFI_<optimizer>_<lr>.csv`.
+Clips from the same source group stay together. Validation loss selects each checkpoint. Evaluation scores both models on the same test clips. Use a fresh prediction directory for each comparison and check the exclusions before reporting the means.
